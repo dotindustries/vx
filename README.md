@@ -84,6 +84,34 @@ Disable auto-loading of `.env.local` with `--no-env-local`, `VX_NO_ENV_LOCAL=1`,
 auto_load = false
 ```
 
+## Non-interactive authentication
+
+`vx login` opens a browser, which does not work in CI, containers or cloud sandboxes. Two other methods log in without one. Pick the method with `--auth`, the `VX_AUTH` environment variable, or `auth_method` in `vx.toml`, in that order of precedence. `VX_AUTH` lets a platform switch the method without changing the committed config or the scripts that call `vx exec`.
+
+### JWT from a file
+
+For platforms that give a workload a short-lived identity token in a file and keep it fresh (cloud sandboxes, CI runners with OIDC, Kubernetes projected tokens). vx reads the file and logs in through Vault's [JWT auth method](https://developer.hashicorp.com/vault/docs/auth/jwt):
+
+```bash
+export VX_AUTH=jwt
+export VX_JWT_FILE=/path/to/identity-token.jwt
+export VX_JWT_ROLE=dev-sandbox
+export VX_JWT_MOUNT=sandbox   # optional, defaults to "jwt"
+
+vx exec -- your-command
+```
+
+- `VX_JWT_ROLE` falls back to `auth_role` in `vx.toml` only when `auth_method` there is `jwt`.
+- The file is read on every login, so a rotated token is picked up automatically.
+- The renewal daemon is not started for JWT logins. When the Vault token expires, the next `vx` command logs in again with the current file. Access therefore ends once the platform stops issuing tokens.
+
+### AppRole
+
+```bash
+vx exec --auth approle --role-id <role-id> --secret-id <secret-id> -- your-command
+# or: VX_AUTH=approle VX_ROLE_ID=... VX_SECRET_ID=... vx exec -- your-command
+```
+
 ## Features
 
 - Workspace-scoped secret loading via `vx.toml`

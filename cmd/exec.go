@@ -179,7 +179,7 @@ func authenticatedClient(cfg *config.RootConfig, env string) (*vault.Client, err
 
 	tok, err := token.ReadToken()
 	if err != nil {
-		log.Warn().Msg("no cached Vault token — opening browser for authentication...")
+		log.Warn().Msg("no cached Vault token — " + reauthNotice(resolveAuthMethod(cfg)))
 		return authenticateAndStartDaemon(cfg)
 	}
 
@@ -189,7 +189,7 @@ func authenticatedClient(cfg *config.RootConfig, env string) (*vault.Client, err
 	}
 
 	if !client.IsAuthenticated() {
-		log.Warn().Msg("Vault token expired — opening browser for re-authentication...")
+		log.Warn().Msg("Vault token expired — " + reauthNotice(resolveAuthMethod(cfg)))
 		return authenticateAndStartDaemon(cfg)
 	}
 
@@ -198,14 +198,16 @@ func authenticatedClient(cfg *config.RootConfig, env string) (*vault.Client, err
 }
 
 // authenticateAndStartDaemon performs a fresh authentication and then
-// best-effort starts the renewal daemon so the new token stays alive.
+// best-effort starts the renewal daemon so the new token stays alive. Auth
+// methods that log in again instead of renewing (see usesRenewalDaemon) skip
+// the daemon.
 func authenticateAndStartDaemon(cfg *config.RootConfig) (*vault.Client, error) {
 	client, err := authenticateNew(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	if !flagNoDaemon {
+	if !flagNoDaemon && usesRenewalDaemon(resolveAuthMethod(cfg)) {
 		startDaemonBackground()
 	}
 
@@ -219,10 +221,7 @@ func authenticateNew(cfg *config.RootConfig) (*vault.Client, error) {
 		addr = flagVaultAddr
 	}
 
-	authMethod := cfg.Vault.AuthMethod
-	if flagAuth != "" {
-		authMethod = flagAuth
-	}
+	authMethod := resolveAuthMethod(cfg)
 
 	// For OIDC, create the client with any existing stale token. Some Vault
 	// servers require a token (even expired) on auth/oidc/auth_url for policy
@@ -233,11 +232,11 @@ func authenticateNew(cfg *config.RootConfig) (*vault.Client, error) {
 	}
 
 	switch authMethod {
-	case "oidc":
+	case authMethodOIDC:
 		if err := vault.OIDCAuth(client, cfg.Vault.AuthRole); err != nil {
 			return nil, fmt.Errorf("OIDC authentication: %w", err)
 		}
-	case "approle":
+	case authMethodAppRole:
 		roleID := flagRoleID
 		if roleID == "" {
 			roleID = os.Getenv("VX_ROLE_ID")
@@ -251,6 +250,14 @@ func authenticateNew(cfg *config.RootConfig) (*vault.Client, error) {
 		}
 		if err := vault.AppRoleAuth(client, roleID, secretID); err != nil {
 			return nil, fmt.Errorf("AppRole authentication: %w", err)
+		}
+	case authMethodJWT:
+		settings, err := resolveJWTSettings(cfg)
+		if err != nil {
+			return nil, err
+		}
+		if err := vault.JWTAuth(client, settings.mount, settings.role, settings.file); err != nil {
+			return nil, fmt.Errorf("JWT authentication: %w", err)
 		}
 	default:
 		return nil, fmt.Errorf("unsupported auth method: %s", authMethod)
@@ -268,7 +275,7 @@ func authenticateNew(cfg *config.RootConfig) (*vault.Client, error) {
 // because some Vault servers require a token for the auth/oidc/auth_url
 // endpoint. For all other methods, it creates a clean unauthenticated client.
 func newClientForAuth(addr string, basePath string, authMethod string) (*vault.Client, error) {
-	if authMethod == "oidc" {
+	if authMethod == authMethodOIDC {
 		if stale, err := token.ReadToken(); err == nil {
 			return vault.NewClientWithToken(addr, basePath, stale)
 		}
