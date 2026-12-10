@@ -45,7 +45,19 @@ func validateVault(v VaultConfig) error {
 	if v.AuthMethod == "" {
 		return fmt.Errorf("auth_method is required")
 	}
-	return nil
+	return validateJWT(v)
+}
+
+// validateJWT checks the optional [vault.jwt] section. A token file without a
+// role cannot log in, unless auth_method is "jwt" and auth_role names the role.
+func validateJWT(v VaultConfig) error {
+	if v.JWT.TokenFile == "" || v.JWT.Role != "" {
+		return nil
+	}
+	if v.AuthMethod == "jwt" && v.AuthRole != "" {
+		return nil
+	}
+	return fmt.Errorf("jwt.role is required when jwt.token_file is set")
 }
 
 func validateEnvironments(e EnvironmentConfig) error {

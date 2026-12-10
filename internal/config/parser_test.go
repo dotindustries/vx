@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -160,5 +161,41 @@ func TestLoadRootConfig_EnvFileAutoLoad(t *testing.T) {
 				t.Errorf("EnvFile.AutoLoadEnabled() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadRootConfig_JWTSection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vx.toml")
+	content := `
+[vault]
+address = "https://vault.example.com"
+auth_method = "oidc"
+auth_role = "admin"
+base_path = "secret"
+
+[vault.jwt]
+mount = "sandbox"
+role = "dev-sandbox"
+token_file = "${PLATFORM_TOKEN_FILE}"
+
+[environments]
+default = "dev"
+available = ["dev"]
+`
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+
+	cfg, err := LoadRootConfig(path)
+	if err != nil {
+		t.Fatalf("LoadRootConfig() error = %v", err)
+	}
+
+	want := JWTConfig{Mount: "sandbox", Role: "dev-sandbox", TokenFile: "${PLATFORM_TOKEN_FILE}"}
+	if cfg.Vault.JWT != want {
+		t.Errorf("Vault.JWT = %+v, want %+v", cfg.Vault.JWT, want)
+	}
+	if cfg.Vault.AuthMethod != "oidc" || cfg.Vault.AuthRole != "admin" {
+		t.Errorf("Vault auth = %q/%q, want oidc/admin unchanged", cfg.Vault.AuthMethod, cfg.Vault.AuthRole)
 	}
 }
