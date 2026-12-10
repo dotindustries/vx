@@ -90,18 +90,28 @@ auto_load = false
 
 ### JWT from a file
 
-For platforms that give a workload a short-lived identity token in a file and keep it fresh (cloud sandboxes, CI runners with OIDC, Kubernetes projected tokens). vx reads the file and logs in through Vault's [JWT auth method](https://developer.hashicorp.com/vault/docs/auth/jwt):
+For platforms that give a workload a short-lived identity token in a file and keep it fresh (cloud sandboxes, CI runners with OIDC, Kubernetes projected tokens). vx reads the file and logs in through Vault's [JWT auth method](https://developer.hashicorp.com/vault/docs/auth/jwt).
 
-```bash
-export VX_AUTH=jwt
-export VX_JWT_FILE=/path/to/identity-token.jwt
-export VX_JWT_ROLE=dev-sandbox
-export VX_JWT_MOUNT=sandbox   # optional, defaults to "jwt"
+Configure it once in the root `vx.toml`, next to the auth method people use on their own machines:
 
-vx exec -- your-command
+```toml
+[vault]
+address = "https://vault.example.com"
+auth_method = "oidc"   # laptops: browser login
+auth_role = "admin"
+base_path = "secret"
+
+[vault.jwt]
+mount = "sandbox"                        # optional, defaults to "jwt"
+role = "dev-sandbox"
+token_file = "${PLATFORM_ID_TOKEN_FILE}" # a path; may reference environment variables
 ```
 
-- `VX_JWT_ROLE` falls back to `auth_role` in `vx.toml` only when `auth_method` there is `jwt`.
+vx uses the JWT login **when the token file exists** and `auth_method` otherwise. On a laptop the variable is unset, so nothing changes there; on the platform every `vx exec` logs in with the file, with no flags or extra environment variables in your scripts.
+
+- A `${VAR}` that is unset or empty makes the JWT login unavailable; vx never uses a half-expanded path.
+- `--auth` and `VX_AUTH` still win, so `VX_AUTH=oidc` forces the browser login even where the file exists.
+- `VX_JWT_FILE`, `VX_JWT_ROLE` and `VX_JWT_MOUNT` override the matching `[vault.jwt]` keys. With `VX_AUTH=jwt` they can replace the section entirely.
 - The file is read on every login, so a rotated token is picked up automatically.
 - The renewal daemon is not started for JWT logins. When the Vault token expires, the next `vx` command logs in again with the current file. Access therefore ends once the platform stops issuing tokens.
 

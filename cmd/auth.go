@@ -18,10 +18,17 @@ const (
 	jwtMountEnvVar = "VX_JWT_MOUNT"
 )
 
-// resolveAuthMethod returns the auth method to use: the --auth flag, then the
-// VX_AUTH environment variable, then auth_method from vx.toml. The env var
-// lets a platform (a sandbox, a CI runner) switch the method without changing
-// the committed config or the scripts that call vx.
+// resolveAuthMethod returns the auth method to use, in this order:
+//
+//  1. the --auth flag;
+//  2. the VX_AUTH environment variable;
+//  3. jwt, when vx.toml has a [vault.jwt] section whose token file exists;
+//  4. auth_method from vx.toml.
+//
+// Step 3 lets one committed vx.toml serve both a laptop (no token file, so the
+// configured method such as oidc applies) and a platform that provides an
+// identity token in a file (a cloud sandbox, a CI runner), without flags or
+// environment variables in the scripts that call vx.
 func resolveAuthMethod(cfg *config.RootConfig) string {
 	if flagAuth != "" {
 		return flagAuth
@@ -29,7 +36,42 @@ func resolveAuthMethod(cfg *config.RootConfig) string {
 	if fromEnv := os.Getenv(authEnvVar); fromEnv != "" {
 		return fromEnv
 	}
+	if file := configuredJWTFile(cfg); file != "" && isRegularFile(file) {
+		return authMethodJWT
+	}
 	return cfg.Vault.AuthMethod
+}
+
+// configuredJWTFile returns token_file from [vault.jwt] with ${VAR} references
+// expanded. It returns "" when no token file is configured or when a
+// referenced variable is unset or empty: a half-expanded path would point at
+// the wrong file.
+func configuredJWTFile(cfg *config.RootConfig) string {
+	raw := cfg.Vault.JWT.TokenFile
+	if raw == "" {
+		return ""
+	}
+
+	missing := false
+	expanded := os.Expand(raw, func(name string) string {
+		value := os.Getenv(name)
+		if value == "" {
+			missing = true
+		}
+		return value
+	})
+	if missing {
+		return ""
+	}
+
+	return expanded
+}
+
+// isRegularFile reports whether path exists and is a regular file (after
+// following symlinks).
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // jwtSettings holds what a JWT login needs.
@@ -39,16 +81,18 @@ type jwtSettings struct {
 	file  string
 }
 
-// resolveJWTSettings reads the JWT login settings from the environment.
-// The role falls back to auth_role from vx.toml only when vx.toml itself
-// selects the jwt method: with any other configured method, auth_role names a
-// role of that method (an OIDC role, say) and must not be sent to a JWT mount.
+// resolveJWTSettings collects the JWT login settings. Each VX_JWT_* environment
+// variable overrides the matching key of [vault.jwt] in vx.toml.
+//
+// The role also falls back to auth_role, but only when vx.toml itself selects
+// the jwt method: with any other configured method, auth_role names a role of
+// that method (an OIDC role, say) and must not be sent to a JWT mount.
 // An empty mount means Vault's default ("jwt").
 func resolveJWTSettings(cfg *config.RootConfig) (jwtSettings, error) {
 	settings := jwtSettings{
-		mount: os.Getenv(jwtMountEnvVar),
-		role:  os.Getenv(jwtRoleEnvVar),
-		file:  os.Getenv(jwtFileEnvVar),
+		mount: firstNonEmpty(os.Getenv(jwtMountEnvVar), cfg.Vault.JWT.Mount),
+		role:  firstNonEmpty(os.Getenv(jwtRoleEnvVar), cfg.Vault.JWT.Role),
+		file:  firstNonEmpty(os.Getenv(jwtFileEnvVar), configuredJWTFile(cfg)),
 	}
 
 	if settings.role == "" && cfg.Vault.AuthMethod == authMethodJWT {
@@ -56,13 +100,29 @@ func resolveJWTSettings(cfg *config.RootConfig) (jwtSettings, error) {
 	}
 
 	if settings.file == "" {
-		return jwtSettings{}, fmt.Errorf("JWT auth requires %s (path to a file holding the JWT)", jwtFileEnvVar)
+		return jwtSettings{}, fmt.Errorf(
+			"JWT auth requires a token file: set token_file under [vault.jwt] in vx.toml (every ${VAR} it references must be set) or %s",
+			jwtFileEnvVar,
+		)
 	}
 	if settings.role == "" {
-		return jwtSettings{}, fmt.Errorf("JWT auth requires %s (or auth_role in vx.toml when auth_method is %q)", jwtRoleEnvVar, authMethodJWT)
+		return jwtSettings{}, fmt.Errorf(
+			"JWT auth requires a role: set role under [vault.jwt] in vx.toml or %s",
+			jwtRoleEnvVar,
+		)
 	}
 
 	return settings, nil
+}
+
+// firstNonEmpty returns the first of its arguments that is not empty.
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // usesRenewalDaemon reports whether a login with the given method should be
